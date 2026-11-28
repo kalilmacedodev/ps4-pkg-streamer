@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.pkg
+*.iso
+*.bin
+build/
+dist/
+*.spec
+biblioteca_ps4.json
+.env
