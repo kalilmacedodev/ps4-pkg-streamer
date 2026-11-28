@@ -32,7 +32,7 @@ ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
 DEFAULT_PS4_IP = "192.168.2.9"
-RPI_PORTS = (12801, 12800)
+RPI_PORTS = (12802, 12801, 12800)
 DEFAULT_HTTP_PORT = 8000
 FALLBACK_HTTP_PORT = 8088
 WAIT_BETWEEN_PKGS_SEC = 10
@@ -1113,7 +1113,7 @@ def get_local_ipv4_addresses() -> list:
     result = []
     seen = set()
     for ip in candidates:
-        if not ip or ip.startswith("127.") or ip.startswith("169.254."):
+        if not ip or ip.startswith("127."):
             continue
         if ip not in seen:
             seen.add(ip)
@@ -1121,13 +1121,31 @@ def get_local_ipv4_addresses() -> list:
     return result
 
 
-def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.30) -> dict | None:
-    """Probe ip:port for a running PS4 Remote PKG Installer (v3.58 on 12801 or flatz on 12800)."""
+def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.50) -> dict | None:
+    """Probe ip:port for Kalil's RPI (12802) or classic Remote PKG Installer (12801/12800)."""
     try:
         with socket.create_connection((ip, port), timeout=tcp_timeout):
             pass
     except OSError:
         return None
+
+    if port == 12802:
+        try:
+            req = urllib.request.Request(f"http://{ip}:{port}/api/info", method="GET")
+            with urllib.request.urlopen(req, timeout=1.2) as resp:
+                data = json.loads(resp.read(8192).decode("utf-8", errors="ignore"))
+                if data.get("engine") == "krpi":
+                    return {
+                        "ip": ip,
+                        "port": port,
+                        "url": f"http://{ip}:{port}",
+                        "label": "KRPI 2º Plano",
+                        "engine": "krpi",
+                        "active": bool(data.get("active", True)),
+                        "free_gb": float(data.get("free_gb", 0.0)),
+                    }
+        except Exception:
+            pass
 
     # Port 12801 typically serves the web UI on GET /; port 12800 may return 404/405 on GET /
     try:
@@ -1135,10 +1153,26 @@ def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.30) -> dict | 
         with urllib.request.urlopen(req, timeout=1.2) as resp:
             body = resp.read(8192).decode("utf-8", errors="ignore").lower()
             label = "RPI v3.58" if "remote pkg installer" in body else f"RPI :{port}"
-            return {"ip": ip, "port": port, "url": f"http://{ip}:{port}", "label": label}
+            return {
+                "ip": ip,
+                "port": port,
+                "url": f"http://{ip}:{port}",
+                "label": label,
+                "engine": "classic",
+                "active": True,
+                "free_gb": 0.0,
+            }
     except urllib.error.HTTPError as http_err:
         if port in RPI_PORTS and http_err.code in (200, 400, 404, 405, 500):
-            return {"ip": ip, "port": port, "url": f"http://{ip}:{port}", "label": f"RPI :{port}"}
+            return {
+                "ip": ip,
+                "port": port,
+                "url": f"http://{ip}:{port}",
+                "label": f"RPI :{port}",
+                "engine": "classic",
+                "active": True,
+                "free_gb": 0.0,
+            }
     except Exception:
         pass
     return None
@@ -1183,8 +1217,9 @@ def scan_network_for_ps4s(ports: tuple = RPI_PORTS) -> list:
                     res = future.result()
                     if res:
                         ip = res["ip"]
-                        # Prioriza a porta 12801 caso o mesmo PS4 responda em ambas
-                        if ip not in found_by_ip or res["port"] == 12801:
+                        # Prioriza KRPI (12802) e depois 12801 caso o mesmo PS4 responda em múltiplas portas
+                        prio = {12802: 0, 12801: 1, 12800: 2}
+                        if ip not in found_by_ip or prio.get(res["port"], 9) < prio.get(found_by_ip[ip]["port"], 9):
                             found_by_ip[ip] = res
                 except Exception:
                     pass
@@ -1327,7 +1362,9 @@ class PkgHttpServer(socketserver.ThreadingTCPServer):
 
 
 class RangePkgHandler(http.server.BaseHTTPRequestHandler):
-    """Serve mapped PKG files with HTTP/1.0 Range support, 4MB zero-copy buffer, and TCP_NODELAY."""
+    """Serve mapped PKG files with HTTP/1.1 Keep-Alive, Range support, kernel sendfile(), and TCP_NODELAY."""
+
+    protocol_version = "HTTP/1.1"
 
     def setup(self):
         super().setup()
@@ -1384,10 +1421,17 @@ class RangePkgHandler(http.server.BaseHTTPRequestHandler):
         file_size = os.path.getsize(file_path)
         range_spec = self._parse_range(self.headers.get("Range"), file_size)
 
+        conn_hdr = (self.headers.get("Connection") or "").lower()
+        want_keepalive = (
+            self.request_version == "HTTP/1.1" and "close" not in conn_hdr
+        ) or ("keep-alive" in conn_hdr)
+        self.close_connection = not want_keepalive
+
         if range_spec == "invalid":
             self.send_response(416)
             self.send_header("Content-Range", f"bytes */{file_size}")
             self.send_header("Content-Length", "0")
+            self.send_header("Connection", "keep-alive" if want_keepalive else "close")
             self.end_headers()
             return
 
@@ -1398,6 +1442,7 @@ class RangePkgHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "keep-alive" if want_keepalive else "close")
             self.end_headers()
         else:
             start, end = range_spec
@@ -1407,31 +1452,47 @@ class RangePkgHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(length))
+            self.send_header("Connection", "keep-alive" if want_keepalive else "close")
             self.end_headers()
 
         if not send_body or length == 0:
             return
 
         stat_key = entry["stat_key"]
-        buf = bytearray(CHUNK_SIZE)
-        mv = memoryview(buf)
         try:
             with open(file_path, "rb", buffering=0) as pkg_file:
-                pkg_file.seek(start)
                 remaining = length
-                while remaining > 0:
-                    to_read = min(CHUNK_SIZE, remaining)
-                    n_read = pkg_file.readinto(mv[:to_read])
-                    if not n_read:
-                        break
-                    self.wfile.write(mv[:n_read])
-                    remaining -= n_read
-                    with STATE_LOCK:
-                        self.server.stream_stats[stat_key] = (
-                            self.server.stream_stats.get(stat_key, 0) + n_read
-                        )
+                cur_offset = start
+                if hasattr(self.connection, "sendfile"):
+                    self.wfile.flush()
+                    while remaining > 0:
+                        to_send = min(CHUNK_SIZE, remaining)
+                        sent = self.connection.sendfile(pkg_file, offset=cur_offset, count=to_send)
+                        if not sent:
+                            break
+                        cur_offset += sent
+                        remaining -= sent
+                        with STATE_LOCK:
+                            self.server.stream_stats[stat_key] = (
+                                self.server.stream_stats.get(stat_key, 0) + sent
+                            )
+                else:
+                    pkg_file.seek(start)
+                    buf = bytearray(CHUNK_SIZE)
+                    mv = memoryview(buf)
+                    while remaining > 0:
+                        to_read = min(CHUNK_SIZE, remaining)
+                        n_read = pkg_file.readinto(mv[:to_read])
+                        if not n_read:
+                            break
+                        self.wfile.write(mv[:n_read])
+                        remaining -= n_read
+                        with STATE_LOCK:
+                            self.server.stream_stats[stat_key] = (
+                                self.server.stream_stats.get(stat_key, 0) + n_read
+                            )
         except (ConnectionResetError, BrokenPipeError, OSError):
-            pass
+            self.close_connection = True
 
     def do_HEAD(self):
         self._send_headers(send_body=False)
@@ -1464,9 +1525,21 @@ def post_json_ps4(ps4_base_url: str, endpoint: str, payload: dict, timeout: int 
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", errors="replace")
-    return json.loads(raw) if raw.strip() else {}
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw) if raw.strip() else {}
+    except urllib.error.HTTPError as http_err:
+        try:
+            raw = http_err.read().decode("utf-8", errors="replace")
+            if raw.strip().startswith("{"):
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    data.setdefault("http_status", http_err.code)
+                    return data
+        except Exception:
+            pass
+        raise
 
 
 def discover_pkgs(base_dir: str) -> list:
@@ -2720,14 +2793,29 @@ class Ps4PkgSenderGUI:
         )
         top_select_bar.pack(fill="x", pady=(0, 10))
 
-        status_dot = "● Online" if self.active_ps4 else "● Offline"
-        status_dot_col = "#3fb950" if self.active_ps4 else self.ORG
+        if self.active_ps4 and self.active_ps4.get("engine") == "krpi":
+            status_dot = "● KRPI 2º Plano" if self.active_ps4.get("active", True) else "● KRPI Pausado"
+            status_dot_col = "#3fb950" if self.active_ps4.get("active", True) else self.ORG
+        elif self.active_ps4:
+            status_dot = "● Online"
+            status_dot_col = "#3fb950"
+        else:
+            status_dot = "● Offline"
+            status_dot_col = self.ORG
         ctk.CTkLabel(
             top_select_bar,
             text=status_dot,
             font=("Segoe UI", 11, "bold"),
             text_color=status_dot_col,
         ).pack(side="left", padx=(14, 10), pady=8)
+
+        if self.active_ps4 and self.active_ps4.get("free_gb", 0) > 0:
+            ctk.CTkLabel(
+                top_select_bar,
+                text=f"💾 {self.active_ps4['free_gb']:.1f} GB livres",
+                font=("Segoe UI", 11, "bold"),
+                text_color="#58a6ff",
+            ).pack(side="right", padx=(8, 14), pady=8)
 
         ctk.CTkLabel(
             top_select_bar,
@@ -4164,16 +4252,20 @@ class Ps4PkgSenderGUI:
     # Background Queue Transfer Engine (Preserves 100% of verified RPI logic)
     # ------------------------------------------------------------------
     def _verify_active_ps4_rpi(self) -> bool:
-        """Verify in real time whether Remote Package Installer is running on the selected PS4."""
+        """Verify in real time whether KRPI or classic RPI is running and active on the selected PS4."""
+        self._krpi_paused = False
         if not self.active_ps4:
             return False
         ip = self.active_ps4["ip"]
-        preferred_port = self.active_ps4.get("port", 12801)
+        preferred_port = self.active_ps4.get("port", 12802)
         ports_to_check = [preferred_port] + [p for p in RPI_PORTS if p != preferred_port]
         for port in ports_to_check:
             res = probe_ps4_endpoint(ip, port, tcp_timeout=1.0)
             if res:
                 self.active_ps4 = res
+                if res.get("engine") == "krpi" and not res.get("active", True):
+                    self._krpi_paused = True
+                    return False
                 return True
         return False
 
@@ -4185,11 +4277,19 @@ class Ps4PkgSenderGUI:
 
         if not self.active_ps4 or not self._verify_active_ps4_rpi():
             self.sound.play("error")
-            messagebox.showwarning(
-                self.tr("rpi_not_running_title"),
-                self.tr("rpi_not_running_msg"),
-                parent=self.root,
-            )
+            if getattr(self, "_krpi_paused", False):
+                messagebox.showwarning(
+                    "Kalil's RPI Desligado no PS4",
+                    "O servidor Kalil's RPI foi detectado no PS4, mas está DESLIGADO.\n\n"
+                    "Abra o app 'Kalil's RPI' no PS4 e pressione X (INICIAR SERVIDOR).",
+                    parent=self.root,
+                )
+            else:
+                messagebox.showwarning(
+                    self.tr("rpi_not_running_title"),
+                    self.tr("rpi_not_running_msg"),
+                    parent=self.root,
+                )
             self._set_footer(self.tr("rpi_not_running_title"))
             return
 
@@ -4220,7 +4320,7 @@ class Ps4PkgSenderGUI:
         )
         while self.is_sending and not self.stop_requested:
             ps4 = self.active_ps4
-            if ps4:
+            if ps4 and ps4.get("engine") != "krpi":
                 ip = ps4["ip"]
                 url = ps4["url"]
                 # 1. Pulso UDP na porta 987 (PS4 Device Discovery / Standby Wake Protocol)
@@ -4352,7 +4452,13 @@ class Ps4PkgSenderGUI:
         pkg_urls = self._register_aliases_for_item(item, item_idx, local_ip)
 
         try:
-            resp = post_json_ps4(ps4_url, "/api/install", {"type": "direct", "packages": pkg_urls}, timeout=15)
+            payload = {
+                "type": "direct",
+                "packages": pkg_urls,
+                "name": item.get("display_name", ""),
+                "content_id": item.get("content_id", ""),
+            }
+            resp = post_json_ps4(ps4_url, "/api/install", payload, timeout=15)
         except Exception as exc:
             item["status"] = "erro"
             item["error_code"] = "NETWORK_ERR"
