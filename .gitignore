@@ -8,4 +8,5 @@ build/
 dist/
 *.spec
 biblioteca_ps4.json
+demo_pkg_streamer.py
 .env
