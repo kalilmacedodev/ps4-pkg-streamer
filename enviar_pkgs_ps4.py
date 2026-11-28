@@ -26,18 +26,24 @@ try:
 except ImportError:
     winsound = None
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 import customtkinter as ctk
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
 DEFAULT_PS4_IP = "192.168.2.9"
-RPI_PORTS = (12802, 12801, 12800)
+RPI_PORTS = (12801, 12800)
 DEFAULT_HTTP_PORT = 8000
 FALLBACK_HTTP_PORT = 8088
 WAIT_BETWEEN_PKGS_SEC = 10
 CHUNK_SIZE = 4 * 1024 * 1024
-SOCKET_SNDBUF_SIZE = 4 * 1024 * 1024
+READAHEAD_CHUNKS = 8
+SOCKET_SNDBUF_SIZE = 8 * 1024 * 1024
 LIBRARY_FILENAME = "biblioteca_ps4.json"
 
 STATE_LOCK = threading.Lock()
@@ -1121,31 +1127,31 @@ def get_local_ipv4_addresses() -> list:
     return result
 
 
-def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.50) -> dict | None:
-    """Probe ip:port for Kalil's RPI (12802) or classic Remote PKG Installer (12801/12800)."""
+def get_nic_link_speed_mbps(local_ip: str) -> int:
+    """Return the negotiated link speed in Mbps for the NIC owning local_ip, or 0 if unknown."""
+    if not psutil or not local_ip:
+        return 0
+    try:
+        addrs = psutil.net_if_addrs()
+        stats = psutil.net_if_stats()
+        for iface, addr_list in addrs.items():
+            for addr in addr_list:
+                if getattr(addr, "family", None) == socket.AF_INET and addr.address == local_ip:
+                    st = stats.get(iface)
+                    if st and st.isup and st.speed > 0:
+                        return int(st.speed)
+    except Exception:
+        pass
+    return 0
+
+
+def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.40) -> dict | None:
+    """Probe ip:port for a running PS4 Remote PKG Installer (v3.58 on 12801 or flatz on 12800)."""
     try:
         with socket.create_connection((ip, port), timeout=tcp_timeout):
             pass
     except OSError:
         return None
-
-    if port == 12802:
-        try:
-            req = urllib.request.Request(f"http://{ip}:{port}/api/info", method="GET")
-            with urllib.request.urlopen(req, timeout=1.2) as resp:
-                data = json.loads(resp.read(8192).decode("utf-8", errors="ignore"))
-                if data.get("engine") == "krpi":
-                    return {
-                        "ip": ip,
-                        "port": port,
-                        "url": f"http://{ip}:{port}",
-                        "label": "KRPI 2º Plano",
-                        "engine": "krpi",
-                        "active": bool(data.get("active", True)),
-                        "free_gb": float(data.get("free_gb", 0.0)),
-                    }
-        except Exception:
-            pass
 
     # Port 12801 typically serves the web UI on GET /; port 12800 may return 404/405 on GET /
     try:
@@ -1153,26 +1159,10 @@ def probe_ps4_endpoint(ip: str, port: int, tcp_timeout: float = 0.50) -> dict | 
         with urllib.request.urlopen(req, timeout=1.2) as resp:
             body = resp.read(8192).decode("utf-8", errors="ignore").lower()
             label = "RPI v3.58" if "remote pkg installer" in body else f"RPI :{port}"
-            return {
-                "ip": ip,
-                "port": port,
-                "url": f"http://{ip}:{port}",
-                "label": label,
-                "engine": "classic",
-                "active": True,
-                "free_gb": 0.0,
-            }
+            return {"ip": ip, "port": port, "url": f"http://{ip}:{port}", "label": label}
     except urllib.error.HTTPError as http_err:
         if port in RPI_PORTS and http_err.code in (200, 400, 404, 405, 500):
-            return {
-                "ip": ip,
-                "port": port,
-                "url": f"http://{ip}:{port}",
-                "label": f"RPI :{port}",
-                "engine": "classic",
-                "active": True,
-                "free_gb": 0.0,
-            }
+            return {"ip": ip, "port": port, "url": f"http://{ip}:{port}", "label": f"RPI :{port}"}
     except Exception:
         pass
     return None
@@ -1217,9 +1207,8 @@ def scan_network_for_ps4s(ports: tuple = RPI_PORTS) -> list:
                     res = future.result()
                     if res:
                         ip = res["ip"]
-                        # Prioriza KRPI (12802) e depois 12801 caso o mesmo PS4 responda em múltiplas portas
-                        prio = {12802: 0, 12801: 1, 12800: 2}
-                        if ip not in found_by_ip or prio.get(res["port"], 9) < prio.get(found_by_ip[ip]["port"], 9):
+                        # Prioriza a porta 12801 caso o mesmo PS4 responda em ambas
+                        if ip not in found_by_ip or res["port"] == 12801:
                             found_by_ip[ip] = res
                 except Exception:
                     pass
@@ -1460,39 +1449,88 @@ class RangePkgHandler(http.server.BaseHTTPRequestHandler):
 
         stat_key = entry["stat_key"]
         try:
-            with open(file_path, "rb", buffering=0) as pkg_file:
-                remaining = length
-                cur_offset = start
-                if hasattr(self.connection, "sendfile"):
-                    self.wfile.flush()
-                    while remaining > 0:
-                        to_send = min(CHUNK_SIZE, remaining)
-                        sent = self.connection.sendfile(pkg_file, offset=cur_offset, count=to_send)
-                        if not sent:
-                            break
-                        cur_offset += sent
-                        remaining -= sent
-                        with STATE_LOCK:
-                            self.server.stream_stats[stat_key] = (
-                                self.server.stream_stats.get(stat_key, 0) + sent
-                            )
-                else:
+            self.wfile.flush()
+            if length <= CHUNK_SIZE:
+                with open(file_path, "rb", buffering=0) as pkg_file:
                     pkg_file.seek(start)
-                    buf = bytearray(CHUNK_SIZE)
+                    buf = bytearray(length)
                     mv = memoryview(buf)
-                    while remaining > 0:
-                        to_read = min(CHUNK_SIZE, remaining)
-                        n_read = pkg_file.readinto(mv[:to_read])
+                    offset = 0
+                    while offset < length:
+                        n_read = pkg_file.readinto(mv[offset:])
                         if not n_read:
                             break
-                        self.wfile.write(mv[:n_read])
-                        remaining -= n_read
+                        offset += n_read
+                    if offset > 0:
+                        self.connection.sendall(mv[:offset])
                         with STATE_LOCK:
                             self.server.stream_stats[stat_key] = (
-                                self.server.stream_stats.get(stat_key, 0) + n_read
+                                self.server.stream_stats.get(stat_key, 0) + offset
                             )
+            else:
+                self._stream_with_readahead(file_path, start, length, stat_key)
         except (ConnectionResetError, BrokenPipeError, OSError):
             self.close_connection = True
+
+    def _stream_with_readahead(self, file_path: str, start: int, length: int, stat_key: str):
+        """Stream large ranges using a 32 MB RAM read-ahead producer thread and direct sendall()."""
+        chunk_q = queue.Queue(maxsize=READAHEAD_CHUNKS)
+        stop_ev = threading.Event()
+        read_err = []
+
+        def _reader():
+            try:
+                with open(file_path, "rb", buffering=0) as pkg_file:
+                    pkg_file.seek(start)
+                    rem = length
+                    while rem > 0 and not stop_ev.is_set():
+                        want = min(CHUNK_SIZE, rem)
+                        buf = bytearray(want)
+                        mv = memoryview(buf)
+                        got = 0
+                        while got < want:
+                            n = pkg_file.readinto(mv[got:])
+                            if not n:
+                                break
+                            got += n
+                        if got == 0:
+                            break
+                        chunk = bytes(mv[:got]) if got < want else buf
+                        while not stop_ev.is_set():
+                            try:
+                                chunk_q.put(chunk, timeout=0.25)
+                                break
+                            except queue.Full:
+                                continue
+                        rem -= got
+            except Exception as exc:
+                read_err.append(exc)
+            finally:
+                while not stop_ev.is_set():
+                    try:
+                        chunk_q.put(None, timeout=0.25)
+                        break
+                    except queue.Full:
+                        continue
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        try:
+            while True:
+                item = chunk_q.get()
+                if item is None:
+                    break
+                self.connection.sendall(item)
+                sent_len = len(item)
+                with STATE_LOCK:
+                    self.server.stream_stats[stat_key] = (
+                        self.server.stream_stats.get(stat_key, 0) + sent_len
+                    )
+            if read_err:
+                raise read_err[0]
+        finally:
+            stop_ev.set()
+            t.join(timeout=1.0)
 
     def do_HEAD(self):
         self._send_headers(send_body=False)
@@ -2793,29 +2831,14 @@ class Ps4PkgSenderGUI:
         )
         top_select_bar.pack(fill="x", pady=(0, 10))
 
-        if self.active_ps4 and self.active_ps4.get("engine") == "krpi":
-            status_dot = "● KRPI 2º Plano" if self.active_ps4.get("active", True) else "● KRPI Pausado"
-            status_dot_col = "#3fb950" if self.active_ps4.get("active", True) else self.ORG
-        elif self.active_ps4:
-            status_dot = "● Online"
-            status_dot_col = "#3fb950"
-        else:
-            status_dot = "● Offline"
-            status_dot_col = self.ORG
+        status_dot = "● Online" if self.active_ps4 else "● Offline"
+        status_dot_col = "#3fb950" if self.active_ps4 else self.ORG
         ctk.CTkLabel(
             top_select_bar,
             text=status_dot,
             font=("Segoe UI", 11, "bold"),
             text_color=status_dot_col,
         ).pack(side="left", padx=(14, 10), pady=8)
-
-        if self.active_ps4 and self.active_ps4.get("free_gb", 0) > 0:
-            ctk.CTkLabel(
-                top_select_bar,
-                text=f"💾 {self.active_ps4['free_gb']:.1f} GB livres",
-                font=("Segoe UI", 11, "bold"),
-                text_color="#58a6ff",
-            ).pack(side="right", padx=(8, 14), pady=8)
 
         ctk.CTkLabel(
             top_select_bar,
@@ -4244,28 +4267,31 @@ class Ps4PkgSenderGUI:
             self.active_ps4["ip"] if self.active_ps4 else DEFAULT_PS4_IP,
             self.active_ps4["port"] if self.active_ps4 else 12801,
         )
+        link_mbps = get_nic_link_speed_mbps(local_ip)
+        if link_mbps >= 1000:
+            link_badge = f"   |   🔗 {link_mbps // 1000} Gbps"
+        elif link_mbps > 0:
+            link_badge = f"   |   ⚠ Link {link_mbps} Mbps"
+        else:
+            link_badge = ""
         self.footer_lbl.configure(
-            text=f"● {ps4_txt}   |   HTTP PC: http://{local_ip}:{self.http_port}/{keepalive_badge}   |   {msg}"
+            text=f"● {ps4_txt}   |   HTTP PC: http://{local_ip}:{self.http_port}/{link_badge}{keepalive_badge}   |   {msg}"
         )
 
     # ------------------------------------------------------------------
     # Background Queue Transfer Engine (Preserves 100% of verified RPI logic)
     # ------------------------------------------------------------------
     def _verify_active_ps4_rpi(self) -> bool:
-        """Verify in real time whether KRPI or classic RPI is running and active on the selected PS4."""
-        self._krpi_paused = False
+        """Verify in real time whether Remote Package Installer is running on the selected PS4."""
         if not self.active_ps4:
             return False
         ip = self.active_ps4["ip"]
-        preferred_port = self.active_ps4.get("port", 12802)
+        preferred_port = self.active_ps4.get("port", 12801)
         ports_to_check = [preferred_port] + [p for p in RPI_PORTS if p != preferred_port]
         for port in ports_to_check:
             res = probe_ps4_endpoint(ip, port, tcp_timeout=1.0)
             if res:
                 self.active_ps4 = res
-                if res.get("engine") == "krpi" and not res.get("active", True):
-                    self._krpi_paused = True
-                    return False
                 return True
         return False
 
@@ -4277,19 +4303,11 @@ class Ps4PkgSenderGUI:
 
         if not self.active_ps4 or not self._verify_active_ps4_rpi():
             self.sound.play("error")
-            if getattr(self, "_krpi_paused", False):
-                messagebox.showwarning(
-                    "Kalil's RPI Desligado no PS4",
-                    "O servidor Kalil's RPI foi detectado no PS4, mas está DESLIGADO.\n\n"
-                    "Abra o app 'Kalil's RPI' no PS4 e pressione X (INICIAR SERVIDOR).",
-                    parent=self.root,
-                )
-            else:
-                messagebox.showwarning(
-                    self.tr("rpi_not_running_title"),
-                    self.tr("rpi_not_running_msg"),
-                    parent=self.root,
-                )
+            messagebox.showwarning(
+                self.tr("rpi_not_running_title"),
+                self.tr("rpi_not_running_msg"),
+                parent=self.root,
+            )
             self._set_footer(self.tr("rpi_not_running_title"))
             return
 
@@ -4320,7 +4338,7 @@ class Ps4PkgSenderGUI:
         )
         while self.is_sending and not self.stop_requested:
             ps4 = self.active_ps4
-            if ps4 and ps4.get("engine") != "krpi":
+            if ps4:
                 ip = ps4["ip"]
                 url = ps4["url"]
                 # 1. Pulso UDP na porta 987 (PS4 Device Discovery / Standby Wake Protocol)
@@ -4452,13 +4470,7 @@ class Ps4PkgSenderGUI:
         pkg_urls = self._register_aliases_for_item(item, item_idx, local_ip)
 
         try:
-            payload = {
-                "type": "direct",
-                "packages": pkg_urls,
-                "name": item.get("display_name", ""),
-                "content_id": item.get("content_id", ""),
-            }
-            resp = post_json_ps4(ps4_url, "/api/install", payload, timeout=15)
+            resp = post_json_ps4(ps4_url, "/api/install", {"type": "direct", "packages": pkg_urls}, timeout=15)
         except Exception as exc:
             item["status"] = "erro"
             item["error_code"] = "NETWORK_ERR"
