@@ -1,45 +1,47 @@
 # 🎮 PS4 PKG Streamer
 
-> Envie arquivos `.pkg` do seu PC diretamente para o **PlayStation 4** via rede local (HTTP Range Streaming) — **sem pendrive, sem HD externo e sem copiar arquivos duas vezes.**
+🌐 **Language:** **English** | [Português (BR)](README.pt-BR.md) | [Español](README.es.md)
+
+> Stream `.pkg` files directly from your PC to your **PlayStation 4** over the local network (HTTP Range Streaming) — **no USB drive, no external HDD, and no double copying.**
 
 ---
 
-## 📸 Foto da Interface
+## 📸 Interface Preview
 
 ![PS4 PKG Streamer - Interface](Foto%20Demo.png)
 
 ---
 
-## 🎬 Demonstração em Vídeo
+## 🎬 Video Demo
 
-> ▶ **[Clique aqui para assistir ao Vídeo de Demonstração (`Video Demo.mp4`)](Video%20Demo.mp4)**
+> ▶ **[Click here to watch the Demo Video (`Video Demo.mp4`)](Video%20Demo.mp4)**
 
-*(Dica: no GitHub, você também pode baixar ou reproduzir diretamente clicando no link acima.)*
-
----
-
-## ✨ O que a ferramenta faz
-
-* **Streaming HTTP Range Otimizado:** Servidor HTTP local multithread em Python com buffer de `4 MB` zero-copy, `TCP_NODELAY` e suporte completo a `Range` (`206 Partial Content`).
-* **Auto-descoberta na Rede:** Varre a rede local automaticamente nas portas `12801` e `12800` para encontrar o PS4 com o *Remote Package Installer* aberto (suporte a múltiplos consoles ou IP manual).
-* **Leitura Automática de `param.sfo`:** Extrai o nome real do jogo, `Title ID` (`CUSAxxxxx`), versão e tipo (**Jogo**, **Update** ou **DLC**) diretamente do `.pkg`.
-* **Fila Automática & Reordenação:** Adicione jogos com duplo clique, reordene por botões (`⏫`, `↑`, `↓`), arraste com o mouse ou ordene clicando nos cabeçalhos das colunas.
-* **Sistema Anti-Repouso:** Envia pulsos a cada `10s` enquanto há transferência ativa para evitar que o PS4 entre em modo de espera.
-* **Interface Moderna & Multilíngue:** Construída em `CustomTkinter` (tema escuro com cores estratégicas), **12 idiomas** disponíveis e efeitos sonoros nativos suaves (com opção de desativar em `⚙ Configs`).
-* **Dados Organizados no Windows:** Salva preferências e biblioteca em `%APPDATA%\PS4PKGStreamer`, mantendo a pasta dos seus jogos limpa.
+*(Tip: on GitHub, you can also download or play it directly by clicking the link above.)*
 
 ---
 
-## 🚀 Como usar
+## ✨ What the tool does
 
-### Opção 1: Pelo Executável (`.exe`)
-1. Baixe a última versão na aba **[Releases](https://github.com/kalilmacedodev/ps4-pkg-streamer/releases)**.
-2. No PS4, abra o aplicativo **Remote Package Installer**.
-3. Abra o **PS4 PKG Streamer** no PC, selecione o idioma na primeira execução e clique em continuar.
-4. O programa encontrará o PS4 automaticamente na rede.
-5. Adicione seus `.pkg` (ou coloque o programa na mesma pasta dos jogos), dê **duplo clique** para enviar à fila e clique em **`▶ Enviar Jogos (F9)`**.
+* **Optimized HTTP Range Streaming:** Multi-threaded local Python HTTP server with a `4 MB` zero-copy buffer, `TCP_NODELAY`, and full `Range` (`206 Partial Content`) support.
+* **LAN Auto-Discovery:** Automatically scans your local network on ports `12801` and `12800` to find any PS4 running *Remote Package Installer* (supports multiple consoles or manual IP entry).
+* **Automatic `param.sfo` Parsing:** Extracts the real game title, `Title ID` (`CUSAxxxxx`), version, and package type (**Game**, **Update**, or **DLC**) directly from the `.pkg`.
+* **Auto Queue & Reordering:** Double-click games to queue them, reorder with buttons (`⏫`, `↑`, `↓`), drag-and-drop rows, or sort by clicking column headers.
+* **Anti-Rest Keep-Alive:** Sends wake/heartbeat pulses every `10s` during active transfers to prevent your PS4 from entering rest mode.
+* **Modern Multilingual UI:** Built with `CustomTkinter` (clean dark theme with strategic colors), **12 languages** supported, and soft native UI sound effects (toggleable in `⚙ Settings`).
+* **Clean Windows Storage:** Saves preferences and library metadata in `%APPDATA%\PS4PKGStreamer`, keeping your games folder clutter-free.
 
-### Opção 2: Rodando pelo código-fonte (Python)
+---
+
+## 🚀 How to use
+
+### Option 1: Standalone Executable (`.exe`)
+1. Download the latest release from the **[Releases](https://github.com/kalilmacedodev/ps4-pkg-streamer/releases)** tab.
+2. On your PS4, open the **Remote Package Installer** app.
+3. Launch **PS4 PKG Streamer** on your PC, choose your language on first run, and click continue.
+4. The app will automatically detect your PS4 on the network.
+5. Add your `.pkg` files (or place the `.exe` in your games folder), **double-click** to queue them, and click **`▶ Send Games (F9)`**.
+
+### Option 2: Run from Source (Python)
 ```powershell
 git clone https://github.com/kalilmacedodev/ps4-pkg-streamer.git
 cd ps4-pkg-streamer
@@ -49,48 +51,47 @@ python enviar_pkgs_ps4.py
 
 ---
 
-## 📋 Requisitos
+## 📋 Requirements
 
-* **Console:** PlayStation 4 desbloqueado (GoldHEN / HEN) com o **Remote Package Installer** instalado e aberto na tela.
-* **Rede:** PC e PS4 na mesma rede local (cabo Ethernet Gigabit recomendado para máxima velocidade).
-* **PC:** Windows 10/11 (Python 3.10+ e `customtkinter>=5.2.0` se rodar pelo código-fonte).
+* **Console:** Jailbroken PlayStation 4 (GoldHEN / HEN) with **Remote Package Installer** installed and open on screen.
+* **Network:** PC and PS4 on the same local network (Gigabit Ethernet cable recommended for maximum transfer speeds).
+* **PC:** Windows 10/11 (Python 3.10+ and `customtkinter>=5.2.0` if running from source).
 
 ---
 
-### ⌨️ Atalhos Rápidos
-| Atalho | Ação |
+### ⌨️ Quick Shortcuts
+| Shortcut | Action |
 | :--- | :--- |
-| `Duplo clique` | Adiciona jogo à Fila / Remove item pendente |
-| `F9` ou `Ctrl + Enter` | Inicia ou para o envio da Fila |
-| `Ctrl + Shift + Enter` | Enfileira todos os jogos válidos |
-| `Ctrl + F` | Foca na barra de busca |
-| `F2` | Renomeia jogo selecionado |
-| `F5` / `Ctrl + R` | Atualiza lista de PKGs na pasta |
-| `Ctrl + O` / `Ctrl + D` | Adiciona arquivo PKG / pasta de jogos |
-| `Alt + ↑ / ↓` | Move item na fila |
-| `Del` | Remove item selecionado |
-| `F1` | Abre ajuda de atalhos |
+| `Double-click` | Add game to Queue / Remove pending item |
+| `F9` or `Ctrl + Enter` | Start or stop Queue transfer |
+| `Ctrl + Shift + Enter` | Queue all valid games |
+| `Ctrl + F` | Focus search bar |
+| `F2` | Rename selected game |
+| `F5` / `Ctrl + R` | Refresh PKGs in folder |
+| `Ctrl + O` / `Ctrl + D` | Add PKG file / games folder |
+| `Alt + ↑ / ↓` | Move item in queue |
+| `Del` | Remove selected item |
+| `F1` | Open shortcuts help |
 
 ---
 
+## 🛠️ How it was built
 
-## 🛠️ Como a ferramenta foi criada
-
-O **PS4 PKG Streamer** foi desenvolvido em **Python** focado em desempenho, zero burocracia e experiência do usuário:
-* **Motor de Streaming Próprio:** Servidor `ThreadingTCPServer` + `BaseHTTPRequestHandler` escrito apenas com a biblioteca padrão, mapeando URLs curtas (`/pkg_0.pkg`) para contornar bugs de espaços/acentos no *Remote Package Installer*.
-* **Parser Binário de PKG:** Leitura direta do cabeçalho `\x7fCNT` e do `param.sfo` (`\x00PSF`) embutido nos primeiros 2 MB do arquivo.
-* **Interface & Áudio:** Interface desenvolvida com [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) e efeitos sonoros sintetizados em memória via `winsound` + `wave` (sem arquivos `.wav` externos).
-
----
-
-## 👨‍💻 Sobre o Criador
-
-Desenvolvido por **Kalil Macedo** ([@kalilmacedodev](https://github.com/kalilmacedodev)).
-
-Se este projeto te ajudou, deixe uma ⭐ no repositório!
+**PS4 PKG Streamer** was built in **Python** with a focus on performance, zero friction, and user experience:
+* **Custom Streaming Engine:** `ThreadingTCPServer` + `BaseHTTPRequestHandler` written purely with the Python standard library, mapping short URLs (`/pkg_0.pkg`) to work around space/accent bugs in *Remote Package Installer*.
+* **Binary PKG Parser:** Direct reading of the `\x7fCNT` header and embedded `param.sfo` (`\x00PSF`) within the first 2 MB of each file.
+* **UI & Audio:** Interface built with [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter) and in-memory synthesized WAV sound effects via `winsound` + `wave` (no external `.wav` files required).
 
 ---
 
-## 📄 Licença
+## 👨‍💻 About the Creator
 
-Distribuído sob a licença **MIT**. Veja o arquivo [LICENSE](LICENSE) para mais detalhes.
+Developed by **Kalil Macedo** ([@kalilmacedodev](https://github.com/kalilmacedodev)).
+
+If this project helped you, please leave a ⭐ on the repository!
+
+---
+
+## 📄 License
+
+Distributed under the **MIT** License. See [LICENSE](LICENSE) for more details.
