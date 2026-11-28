@@ -4,6 +4,12 @@
 
 ---
 
+## 📸 Foto da Interface
+
+![PS4 PKG Streamer - Interface](Foto%20Demo.png)
+
+---
+
 ## 🎬 Demonstração em Vídeo
 
 > ▶ **[Clique aqui para assistir ao Vídeo de Demonstração (`Video Demo.mp4`)](Video%20Demo.mp4)**
@@ -41,6 +47,16 @@ pip install -r requirements.txt
 python enviar_pkgs_ps4.py
 ```
 
+---
+
+## 📋 Requisitos
+
+* **Console:** PlayStation 4 desbloqueado (GoldHEN / HEN) com o **Remote Package Installer** instalado e aberto na tela.
+* **Rede:** PC e PS4 na mesma rede local (cabo Ethernet Gigabit recomendado para máxima velocidade).
+* **PC:** Windows 10/11 (Python 3.10+ e `customtkinter>=5.2.0` se rodar pelo código-fonte).
+
+---
+
 ### ⌨️ Atalhos Rápidos
 | Atalho | Ação |
 | :--- | :--- |
@@ -57,19 +73,6 @@ python enviar_pkgs_ps4.py
 
 ---
 
-## 📋 Requisitos
-
-* **Console:** PlayStation 4 desbloqueado (GoldHEN / HEN) com o **Remote Package Installer** instalado e aberto na tela.
-* **Rede:** PC e PS4 na mesma rede local (cabo Ethernet Gigabit recomendado para máxima velocidade).
-* **PC:** Windows 10/11 (Python 3.10+ e `customtkinter>=5.2.0` se rodar pelo código-fonte).
-
----
-
-## 📸 Foto da Interface
-
-![PS4 PKG Streamer - Interface](Foto%20Demo.png)
-
----
 
 ## 🛠️ Como a ferramenta foi criada
 
